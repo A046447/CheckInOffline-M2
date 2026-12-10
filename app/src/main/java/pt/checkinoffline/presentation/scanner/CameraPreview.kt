@@ -26,13 +26,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 @Composable
-fun CameraPreview(
-    modifier: Modifier,
-    onCode: (String) -> Unit,
-    onError: (String) -> Unit,
-    canRead: () -> Boolean = { true },
-) {
-    val ready = rememberUpdatedState(canRead)
+fun CameraPreview(modifier: Modifier, onCode: (String) -> Unit, onError: (String) -> Unit) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val executor = remember(context) { ContextCompat.getMainExecutor(context) }
@@ -46,8 +40,7 @@ fun CameraPreview(
     val fail = rememberUpdatedState(onError)
     DisposableEffect(context, owner, view) {
         var active = true
-        var lastCode: String? = null
-        var blankFrames = 0
+        var delivered = false
         var provider: ProcessCameraProvider? = null
         val scanner = qrScanner()
         val preview = Preview.Builder().build().apply { surfaceProvider = view.surfaceProvider }
@@ -62,19 +55,11 @@ fun CameraPreview(
                         CameraSelector.DEFAULT_BACK_CAMERA
                     } else CameraSelector.DEFAULT_FRONT_CAMERA
                     analysis.setAnalyzer(executor) { image ->
-                        if (!active || !ready.value()) image.close()
+                        if (!active || delivered) image.close()
                         else analyze(scanner, image, onCode = { code ->
-                            if (active && ready.value()) {
-                                if (code == null) {
-                                    blankFrames++
-                                    if (blankFrames >= 5) lastCode = null
-                                } else {
-                                    blankFrames = 0
-                                    if (code != lastCode) {
-                                        lastCode = code
-                                        deliver.value(code)
-                                    }
-                                }
+                            if (active && !delivered) {
+                                delivered = true
+                                deliver.value(code)
                             }
                         }, onFailure = {
                             if (active) fail.value("Não foi possível analisar a imagem da câmara.")
@@ -101,7 +86,7 @@ private fun qrScanner() = BarcodeScanning.getClient(
 )
 
 @androidx.annotation.OptIn(ExperimentalGetImage::class)
-private fun analyze(scanner: BarcodeScanner, proxy: ImageProxy, onCode: (String?) -> Unit, onFailure: () -> Unit) {
+private fun analyze(scanner: BarcodeScanner, proxy: ImageProxy, onCode: (String) -> Unit, onFailure: () -> Unit) {
     val media = proxy.image
     if (media == null) {
         proxy.close()
@@ -109,7 +94,7 @@ private fun analyze(scanner: BarcodeScanner, proxy: ImageProxy, onCode: (String?
     }
     try {
         scanner.process(InputImage.fromMediaImage(media, proxy.imageInfo.rotationDegrees))
-            .addOnSuccessListener { codes -> onCode(codes.firstNotNullOfOrNull { it.rawValue }) }
+            .addOnSuccessListener { codes -> codes.firstNotNullOfOrNull { it.rawValue }?.let(onCode) }
             .addOnFailureListener { onFailure() }
             .addOnCompleteListener { proxy.close() }
     } catch (_: Exception) {
